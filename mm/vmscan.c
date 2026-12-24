@@ -258,9 +258,15 @@ static bool writeback_throttling_sane(struct scan_control *sc)
 
 static int sc_swappiness(struct scan_control *sc, struct mem_cgroup *memcg)
 {
+	int swappiness;
+
 	if (sc->proactive && sc->proactive_swappiness)
 		return *sc->proactive_swappiness;
-	return mem_cgroup_swappiness(memcg);
+
+	swappiness = mem_cgroup_swappiness(memcg);
+	trace_android_vh_tune_swappiness_memcg(&swappiness, memcg);
+
+	return swappiness;
 }
 #else
 static bool cgroup_reclaim(struct scan_control *sc)
@@ -5120,9 +5126,6 @@ static bool should_abort_scan(struct lruvec *lruvec, struct scan_control *sc)
 	trace_android_vh_mglru_should_abort_scan_ex(&sc->android_vendor_data1,
 						    &bypass);
 #endif
-	/* don't abort memcg reclaim to ensure fairness */
-	if (!root_reclaim(sc) && !bypass)
-		return false;
 
 	if (unlikely(sc->proactive && signal_pending(current)))
 		return true;
@@ -5792,6 +5795,9 @@ static int run_aging(struct lruvec *lruvec, unsigned long seq,
 {
 	DEFINE_MAX_SEQ(lruvec);
 
+	if (seq < max_seq)
+		return 0;
+
 	if (seq > max_seq)
 		return -EINVAL;
 
@@ -6101,7 +6107,6 @@ static void shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 	struct blk_plug plug;
 	bool bypass = false;
 	bool shrink_bypass = false;
-	bool reclaim_target_exit = false;
 	unsigned int orig_may_deactivate = sc->may_deactivate;
 
 	if (lru_gen_enabled() && !root_reclaim(sc)) {
@@ -6157,12 +6162,6 @@ static void shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 		}
 
 		cond_resched();
-
-		trace_android_vh_reclaim_target_lruvec_exit(cgroup_reclaim(sc),
-					sc->nr_reclaimed, nr_reclaimed,
-					sc->nr_to_reclaim, &reclaim_target_exit);
-		if (reclaim_target_exit)
-			break;
 
 		if (nr_reclaimed < nr_to_reclaim || proportional_reclaim)
 			continue;
@@ -6341,7 +6340,6 @@ static void shrink_node_memcgs(pg_data_t *pgdat, struct scan_control *sc)
 		unsigned long scanned;
 		bool bypass = false;
 		bool skip = false;
-		bool skip_current_prio = false;
 
 		/*
 		 * This loop can become CPU-bound when target memcgs
@@ -6380,11 +6378,7 @@ static void shrink_node_memcgs(pg_data_t *pgdat, struct scan_control *sc)
 		reclaimed = sc->nr_reclaimed;
 		scanned = sc->nr_scanned;
 
-		trace_android_vh_scan_page_skip_current_prio(cgroup_reclaim(sc),
-				sc->priority, lruvec, sc->reclaim_idx,
-				&skip_current_prio);
-		if (!skip_current_prio)
-			shrink_lruvec(lruvec, sc);
+		shrink_lruvec(lruvec, sc);
 
 		shrink_slab(sc->gfp_mask, pgdat->node_id, memcg,
 			    sc->priority);
